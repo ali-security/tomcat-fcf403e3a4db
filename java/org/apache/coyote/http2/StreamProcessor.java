@@ -23,6 +23,7 @@ import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Set;
 
+import javax.servlet.RequestDispatcher;
 import javax.servlet.http.HttpServletResponse;
 
 import org.apache.coyote.AbstractProcessor;
@@ -72,6 +73,7 @@ class StreamProcessor extends AbstractProcessor {
         super(adapter, stream.getCoyoteRequest(), stream.getCoyoteResponse());
         this.handler = handler;
         this.stream = stream;
+        stream.setStreamProcessor(this);
         setSocketWrapper(socketWrapper);
     }
 
@@ -80,21 +82,43 @@ class StreamProcessor extends AbstractProcessor {
         try {
             // FIXME: the regular processor syncs on socketWrapper, but here this deadlocks
             synchronized (this) {
+                /*
+                 * A processor that has completed processing and recycled itself must not process any further events.
+                 * An error event for a stream error may arrive after the processor has completed.
+                 */
+                if (stream.isRecycled()) {
+                    return;
+                }
                 // HTTP/2 equivalent of AbstractConnectionHandler#process() without the
                 // socket <-> processor mapping
                 SocketState state = SocketState.CLOSED;
                 try {
+                    if (event == SocketEvent.ERROR) {
+                        /*
+                         * If the connection thread raised a stream error while the request was being processed, make
+                         * the error visible to the application. It is set here, on the thread that owns the request,
+                         * and not by the connection thread, since the attributes of the request are not thread-safe.
+                         */
+                        StreamException streamError = stream.getStreamError();
+                        if (streamError != null && request.getAttribute(RequestDispatcher.ERROR_EXCEPTION) == null) {
+                            request.setAttribute(RequestDispatcher.ERROR_EXCEPTION, streamError);
+                        }
+                    }
                     state = process(socketWrapper, event);
 
                     if (state == SocketState.LONG) {
                         handler.getProtocol().getHttp11Protocol().addWaitingProcessor(this);
+                        // The connection thread may have raised a stream error before the request became async
+                        stream.notifyProcessorOfStreamError(this);
                     } else if (state == SocketState.CLOSED) {
                         handler.getProtocol().getHttp11Protocol().removeWaitingProcessor(this);
-                        if (!stream.isInputFinished() && getErrorState().isIoAllowed()) {
+                        if (!stream.isInputFinished() && getErrorState().isIoAllowed() && stream.canReset()) {
                             // The request has been processed but the request body has not been
                             // fully read. This typically occurs when Tomcat rejects an upload
                             // of some form (e.g. PUT or POST). Need to tell the client not to
-                            // send any more data on this stream (reset).
+                            // send any more data on this stream (reset). If the stream can no
+                            // longer be reset (e.g. a reset has already been sent) there is
+                            // nothing to send. The final else block performs the clean-up.
                             StreamException se = new StreamException(
                                     sm.getString("streamProcessor.cancel", stream.getConnectionId(),
                                             stream.getIdAsString()), Http2Error.CANCEL, stream.getIdAsInt());
@@ -132,6 +156,7 @@ class StreamProcessor extends AbstractProcessor {
                 } finally {
                     if (state == SocketState.CLOSED) {
                         recycle();
+                        stream.setRecycled();
                     }
                 }
             }
