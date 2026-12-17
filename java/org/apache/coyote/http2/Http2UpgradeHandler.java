@@ -908,8 +908,10 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
                     allocation = stream.getConnectionAllocationMade();
                     stream.setConnectionAllocationMade(0);
                 } else  if (windowSize < 1) {
-                    // Has this stream been granted an allocation
-                    if (stream.getConnectionAllocationMade() == 0) {
+                    // Has this stream been granted an allocation and is it
+                    // already in the backlog
+                    if (stream.getConnectionAllocationMade() == 0 &&
+                            stream.getConnectionAllocationRequested() == 0) {
                         stream.setConnectionAllocationRequested(reservation);
                         backLogSize += reservation;
                         backLogStreams.add(stream);
@@ -960,8 +962,15 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
                             // stream is closing
                             stream.doStreamCancel(msg, error);
                         } else {
-                            allocation = stream.getConnectionAllocationMade();
-                            stream.setConnectionAllocationMade(0);
+                            // Don't consume the allocation if the stream can
+                            // no longer use it.
+                            if (stream.canWrite()) {
+                                allocation = stream.getConnectionAllocationMade();
+                                stream.setConnectionAllocationMade(0);
+                            } else {
+                                stream.doStreamCancel(sm.getString("stream.clientCancel"),
+                                        Http2Error.STREAM_CLOSED);
+                            }
                         }
                     } catch (InterruptedException e) {
                         throw new IOException(sm.getString(
@@ -1008,7 +1017,11 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
                 if (this == stream) {
                     continue;
                 }
-                ((Stream) stream).notifyConnection();
+                // Nor on a stream that has been replaced, which may be included
+                // in the backlog as a parent. Skip it if it appears here.
+                if (stream instanceof Stream) {
+                    ((Stream) stream).notifyConnection();
+                }
             }
         }
     }
@@ -1906,6 +1919,54 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
             if (current instanceof Stream) {
                 streams.put(original.getIdentifier(), replacement);
                 original.replaceStream(replacement);
+            }
+        }
+
+        int made;
+        // Same lock order as reserveWindowSize()
+        synchronized (original) {
+            synchronized (this) {
+                /*
+                 * If the stream being replaced is still in the backlog (usually
+                 * because it has been reset) remove the stream from the backlog
+                 * along with its allocation request
+                 */
+                if (backLogStreams.remove(original)) {
+                    // Remove unallocated request from the backlog
+                    backLogSize -= original.getConnectionAllocationRequested();
+                    // Not strictly necessary, but set for consistency
+                    original.setConnectionAllocationRequested(0);
+                    /*
+                     * The replacement has taken the place of the stream in the
+                     * priority tree, including its children. Add it to the
+                     * backlog as a parent so that any of those children that
+                     * are in the backlog can still be reached when allocating.
+                     */
+                    if (!replacement.getChildStreams().isEmpty()) {
+                        backLogStreams.add(replacement);
+                    }
+                }
+                made = original.getConnectionAllocationMade();
+                // Not strictly necessary, but set for consistency
+                original.setConnectionAllocationMade(0);
+            }
+        }
+
+        /*
+         * If the stream had received an allocation but not used it, return that
+         * allocation to the connection window.
+         */
+        if (made > 0) {
+            try {
+                incrementWindowSize(made);
+            } catch (Http2Exception e) {
+                /*
+                 * Should not happen in normal usage. The exception only occurs
+                 * if the Window size is increased beyond 2^31-1. If a client
+                 * tries hard enough, it will be able to break its own
+                 * connection.
+                 */
+                throw new IllegalStateException(e);
             }
         }
     }
