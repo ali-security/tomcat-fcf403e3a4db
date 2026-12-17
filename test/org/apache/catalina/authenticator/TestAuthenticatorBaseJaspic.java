@@ -238,6 +238,27 @@ public class TestAuthenticatorBaseJaspic extends TomcatBaseTest {
     }
 
 
+    /*
+     * CVE-2024-52316. A ServerAuthContext that fails with an exception
+     * without setting an HTTP status code must not result in a successful
+     * (200) response.
+     */
+    @Test
+    public void testValidateRequestAuthException() throws Exception {
+        registerDefaultProvider(TesterServerAuthModuleException.class);
+
+        Tomcat tomcat = getTomcatInstance();
+        addContext(tomcat, "/a", TesterCallbackHandlerA.class, new TesterServlet());
+
+        tomcat.start();
+
+        ByteChunk bc = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/a/", bc, createHeaders("userA", "passwordA"), null);
+        Assert.assertEquals(HttpServletResponse.SC_INTERNAL_SERVER_ERROR, rc);
+        Assert.assertNotEquals("OK", bc.toString());
+    }
+
+
     private void addContext(Tomcat tomcat, String contextPath,
             Class<? extends CallbackHandler> callbackHandlerClass, HttpServlet servlet) {
         Context ctx = tomcat.addContext(contextPath, null);
@@ -368,6 +389,19 @@ public class TestAuthenticatorBaseJaspic extends TomcatBaseTest {
                 throws AuthException {
             ((HttpServletResponse) messageInfo.getResponseMessage()).setStatus(HttpServletResponse.SC_FORBIDDEN);
             return AuthStatus.SEND_FAILURE;
+        }
+    }
+
+
+    /*
+     * Fails without setting an HTTP status code.
+     */
+    public static class TesterServerAuthModuleException extends TesterServerAuthModulePassword {
+
+        @Override
+        public AuthStatus validateRequest(MessageInfo messageInfo, Subject clientSubject, Subject serviceSubject)
+                throws AuthException {
+            throw new AuthException();
         }
     }
 
