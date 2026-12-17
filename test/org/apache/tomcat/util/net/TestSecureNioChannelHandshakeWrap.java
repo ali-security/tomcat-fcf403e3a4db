@@ -190,6 +190,55 @@ public class TestSecureNioChannelHandshakeWrap {
     }
 
 
+    /**
+     * Same as {@link #testNioWriteClearsPendingHandshakeWrap()} for the
+     * gathering write.
+     */
+    @Test
+    public void testNioGatheringWriteClearsPendingHandshakeWrap() throws Exception {
+        SecureNioChannel channel = createNioChannel(new NeedWrapSSLEngine());
+        markOutboundPending(channel);
+
+        ByteBuffer dst = ByteBuffer.allocate(8192);
+        channel.read(dst);
+        Assert.assertTrue(getNeedHandshakeWrap(channel));
+
+        channel.write(new ByteBuffer[] { ByteBuffer.wrap(new byte[16]) }, 0, 1);
+        Assert.assertFalse(getNeedHandshakeWrap(channel));
+
+        markOutboundPending(channel);
+        sendFromPeer();
+        channel.read(dst);
+        Assert.assertTrue(getNeedHandshakeWrap(channel));
+    }
+
+
+    /**
+     * A recycled channel must not inherit the pending flag of the previous
+     * connection.
+     */
+    @Test
+    public void testNioResetClearsPendingHandshakeWrap() throws Exception {
+        SecureNioChannel channel = createNioChannel(new NeedWrapSSLEngine());
+        markOutboundPending(channel);
+
+        ByteBuffer dst = ByteBuffer.allocate(8192);
+        channel.read(dst);
+        Assert.assertTrue(getNeedHandshakeWrap(channel));
+
+        channel.reset(accepted, null);
+        Assert.assertFalse(getNeedHandshakeWrap(channel));
+
+        // The first NEED_WRAP on the new connection must not fail
+        channel.sslEngine = new NeedWrapSSLEngine();
+        channel.handshakeComplete = true;
+        markOutboundPending(channel);
+        sendFromPeer();
+        channel.read(dst);
+        Assert.assertTrue(getNeedHandshakeWrap(channel));
+    }
+
+
     // ---- SecureNio2Channel (NIO2) -------------------------------------------
 
     /**
