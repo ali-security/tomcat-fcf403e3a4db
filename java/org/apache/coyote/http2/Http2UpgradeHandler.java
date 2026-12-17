@@ -40,7 +40,6 @@ import org.apache.coyote.Adapter;
 import org.apache.coyote.ProtocolException;
 import org.apache.coyote.Request;
 import org.apache.coyote.http11.upgrade.InternalHttpUpgradeHandler;
-import org.apache.coyote.http2.HpackDecoder.HeaderEmitter;
 import org.apache.coyote.http2.HpackEncoder.State;
 import org.apache.coyote.http2.Http2Parser.Input;
 import org.apache.coyote.http2.Http2Parser.Output;
@@ -1647,36 +1646,41 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
 
 
     @Override
-    public HeaderEmitter headersStart(int streamId, boolean headersEndStream)
+    public void headersStart(int streamId, boolean headersEndStream)
             throws Http2Exception, IOException {
 
         // Check the pause state before processing headers since the pause state
         // determines if a new stream is created or if this stream is ignored.
         checkPauseState();
 
-        if (connectionState.get().isNewStreamAllowed()) {
-            Stream stream = getStream(streamId, false);
-            if (stream == null) {
-                stream = createRemoteStream(streamId);
-                activeRemoteStreamCount.incrementAndGet();
+        getHpackDecoder().getStreamEmitterLock().lock();
+        try {
+            if (connectionState.get().isNewStreamAllowed()) {
+                Stream stream = getStream(streamId, false);
+                if (stream == null) {
+                    stream = createRemoteStream(streamId);
+                    activeRemoteStreamCount.incrementAndGet();
+                }
+                if (streamId < maxActiveRemoteStreamId) {
+                    throw new ConnectionException(sm.getString("upgradeHandler.stream.old",
+                            Integer.valueOf(streamId), Integer.valueOf(maxActiveRemoteStreamId)),
+                            Http2Error.PROTOCOL_ERROR);
+                }
+                stream.checkState(FrameType.HEADERS);
+                stream.receivedStartOfHeaders(headersEndStream);
+                closeIdleStreams(streamId);
+                getHpackDecoder().setHeaderEmitter(stream);
+            } else {
+                if (log.isDebugEnabled()) {
+                    log.debug(sm.getString("upgradeHandler.noNewStreams",
+                            connectionId, Integer.toString(streamId)));
+                }
+                reduceOverheadCount(FrameType.HEADERS);
+                // Stateless so a static can be used to save on GC
+                getHpackDecoder().setHeaderEmitter(HEADER_SINK);
             }
-            if (streamId < maxActiveRemoteStreamId) {
-                throw new ConnectionException(sm.getString("upgradeHandler.stream.old",
-                        Integer.valueOf(streamId), Integer.valueOf(maxActiveRemoteStreamId)),
-                        Http2Error.PROTOCOL_ERROR);
-            }
-            stream.checkState(FrameType.HEADERS);
-            stream.receivedStartOfHeaders(headersEndStream);
-            closeIdleStreams(streamId);
-            return stream;
-        } else {
-            if (log.isDebugEnabled()) {
-                log.debug(sm.getString("upgradeHandler.noNewStreams",
-                        connectionId, Integer.toString(streamId)));
-            }
-            reduceOverheadCount(FrameType.HEADERS);
-            // Stateless so a static can be used to save on GC
-            return HEADER_SINK;
+        } finally {
+            getHpackDecoder().getStreamEmitterLock().unlock();
         }
     }
 
@@ -1911,15 +1915,27 @@ class Http2UpgradeHandler extends AbstractStream implements InternalHttpUpgradeH
 
 
     void replaceStream(AbstractNonZeroStream original, AbstractNonZeroStream replacement) {
-        synchronized (priorityTreeLock) {
-            AbstractNonZeroStream current = streams.get(original.getIdentifier());
-            // Might already have been recycled or removed from the priority
-            // tree entirely. Only replace it if the full stream is still in the
-            // priority tree.
-            if (current instanceof Stream) {
-                streams.put(original.getIdentifier(), replacement);
-                original.replaceStream(replacement);
+        // Taken before priorityTreeLock, the same order as headersStart(), so
+        // the swap cannot interleave with the parser selecting or using the
+        // header emitter
+        HpackDecoder decoder = getHpackDecoder();
+        decoder.getStreamEmitterLock().lock();
+        try {
+            synchronized (priorityTreeLock) {
+                AbstractNonZeroStream current = streams.get(original.getIdentifier());
+                // Might already have been recycled or removed from the priority
+                // tree entirely. Only replace it if the full stream is still in the
+                // priority tree.
+                if (current instanceof Stream) {
+                    streams.put(original.getIdentifier(), replacement);
+                    original.replaceStream(replacement);
+                }
+                if (original instanceof Stream) {
+                    decoder.compareAndSetHeaderEmitter((Stream) original, HEADER_SINK);
+                }
             }
+        } finally {
+            decoder.getStreamEmitterLock().unlock();
         }
 
         int made;

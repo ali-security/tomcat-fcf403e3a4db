@@ -220,6 +220,7 @@ public class TestHttp2UpgradeHandlerBacklog {
 
 
     private static Stream createStream(Http2UpgradeHandler handler, int streamId) throws Exception {
-        return (Stream) handler.headersStart(streamId, true);
+        handler.headersStart(streamId, true);
+        return (Stream) handler.getHpackDecoder().getHeaderEmitter();
     }
 }
