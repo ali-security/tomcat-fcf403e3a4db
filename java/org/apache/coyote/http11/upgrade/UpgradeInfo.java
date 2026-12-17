@@ -16,6 +16,8 @@
  */
 package org.apache.coyote.http11.upgrade;
 
+import java.util.concurrent.atomic.AtomicReference;
+
 /**
  * Structure to hold statistical information about connections that have been
  * established using the HTTP/1.1 upgrade mechanism. Bytes sent/received will
@@ -25,7 +27,7 @@ package org.apache.coyote.http11.upgrade;
  */
 public class UpgradeInfo  {
 
-    private UpgradeGroupInfo groupInfo = null;
+    private final AtomicReference<UpgradeGroupInfo> groupInfo = new AtomicReference<>();
     private volatile long bytesSent = 0;
     private volatile long bytesReceived = 0;
     private volatile long msgsSent = 0;
@@ -34,18 +36,18 @@ public class UpgradeInfo  {
 
 
     public UpgradeGroupInfo getGlobalProcessor() {
-        return groupInfo;
+        return groupInfo.get();
     }
 
 
     public void setGroupInfo(UpgradeGroupInfo groupInfo) {
         if (groupInfo == null) {
-            if (this.groupInfo != null) {
-                this.groupInfo.removeUpgradeInfo(this);
-                this.groupInfo = null;
+            UpgradeGroupInfo oldGroupInfo = this.groupInfo.getAndSet(null);
+            if (oldGroupInfo != null) {
+                oldGroupInfo.removeUpgradeInfo(this);
             }
         } else {
-            this.groupInfo = groupInfo;
+            this.groupInfo.set(groupInfo);
             groupInfo.addUpgradeInfo(this);
         }
     }

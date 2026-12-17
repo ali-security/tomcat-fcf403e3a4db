@@ -74,6 +74,7 @@ public class AsyncContextImpl implements AsyncContext, AsyncContextCallback {
     private long timeout = -1;
     private AsyncEvent event = null;
     private volatile Request request;
+    private final AtomicBoolean hasErrorProcessingStarted = new AtomicBoolean(false);
 
     public AsyncContextImpl(Request request) {
         if (log.isDebugEnabled()) {
@@ -292,6 +293,7 @@ public class AsyncContextImpl implements AsyncContext, AsyncContextCallback {
         request = null;
         clearServletRequestResponse();
         timeout = -1;
+        hasErrorProcessingStarted.set(false);
     }
 
     private void clearServletRequestResponse() {
@@ -394,7 +396,18 @@ public class AsyncContextImpl implements AsyncContext, AsyncContextCallback {
     }
 
 
+    /**
+     * Has the processing of an error for this asynchronous request started?
+     *
+     * @return {@code true} if {@link #setErrorState(Throwable, boolean)} has been called for this request
+     */
+    public boolean isErrorProcessingStarted() {
+        return hasErrorProcessingStarted.get();
+    }
+
+
     public void setErrorState(Throwable t, boolean fireOnError) {
+        hasErrorProcessingStarted.set(true);
         if (t!=null) {
             request.setAttribute(RequestDispatcher.ERROR_EXCEPTION, t);
         }
