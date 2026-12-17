@@ -23,6 +23,7 @@ import java.io.OutputStream;
 import java.io.UnsupportedEncodingException;
 
 import org.apache.tomcat.util.http.fileupload.impl.FileUploadIOException;
+import org.apache.tomcat.util.http.fileupload.impl.SizeLimitExceededException;
 import org.apache.tomcat.util.http.fileupload.util.Closeable;
 import org.apache.tomcat.util.http.fileupload.util.Streams;
 
@@ -172,7 +173,10 @@ public class MultipartStream {
     /**
      * The maximum length of {@code header-part} that will be
      * processed (10 kilobytes = 10240 bytes.).
+     *
+     * @deprecated Unused. Replaced by {@link #getPartHeaderSizeMax()}.
      */
+    @Deprecated
     public static final int HEADER_PART_SIZE_MAX = 10240;
 
     /**
@@ -264,6 +268,12 @@ public class MultipartStream {
      * The progress notifier, if any, or null.
      */
     private final ProgressNotifier notifier;
+
+    /**
+     * The maximum permitted size, in bytes, of the headers for an individual
+     * part. A value of -1 indicates no maximum.
+     */
+    private int partHeaderSizeMax = FileUploadBase.DEFAULT_PART_HEADER_SIZE_MAX;
 
     // ----------------------------------------------------------- Constructors
 
@@ -360,6 +370,27 @@ public class MultipartStream {
      */
     public void setHeaderEncoding(final String encoding) {
         headerEncoding = encoding;
+    }
+
+    /**
+     * Returns the maximum permitted size, in bytes, of the headers for an
+     * individual part.
+     *
+     * @return The maximum permitted size, in bytes, of the headers for an
+     *         individual part. A value of -1 indicates no maximum.
+     */
+    public int getPartHeaderSizeMax() {
+        return partHeaderSizeMax;
+    }
+
+    /**
+     * Sets the maximum permitted size, in bytes, of the headers for an
+     * individual part.
+     *
+     * @param partHeaderSizeMax The new limit. {@code -1} means no limit.
+     */
+    public void setPartHeaderSizeMax(int partHeaderSizeMax) {
+        this.partHeaderSizeMax = partHeaderSizeMax;
     }
 
     /**
@@ -496,9 +527,6 @@ public class MultipartStream {
      * trailing {@code CRLF} marker. Parsing is left to the
      * application.
      *
-     * <p><strong>TODO</strong> allow limiting maximum header size to
-     * protect against abuse.
-     *
      * @return The {@code header-part} of the current encapsulation.
      *
      * @throws FileUploadIOException if the bytes read from the stream exceeded the size limits.
@@ -519,10 +547,12 @@ public class MultipartStream {
             } catch (final IOException e) {
                 throw new MalformedStreamException("Stream ended unexpectedly");
             }
-            if (++size > HEADER_PART_SIZE_MAX) {
-                throw new MalformedStreamException(String.format(
+            size++;
+            if (partHeaderSizeMax != -1 && size > partHeaderSizeMax) {
+                throw new FileUploadIOException(new SizeLimitExceededException(String.format(
                         "Header section has more than %s bytes (maybe it is not properly terminated)",
-                        Integer.valueOf(HEADER_PART_SIZE_MAX)));
+                        Integer.valueOf(partHeaderSizeMax)),
+                        size, partHeaderSizeMax));
             }
             if (b == HEADER_SEPARATOR[i]) {
                 i++;
